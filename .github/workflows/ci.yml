@@ -1,0 +1,50 @@
+name: CI
+
+# Runs the foundry-server test suite on push to main and on every PR.
+# Matrix is Ubuntu + macOS only — the existing tests use POSIX-only paths
+# (`/bin/cat`, `/tmp`) per the suite's stated portability bar; Windows
+# validation is intentional manual (see installer/install-foundry.cmd + the
+# Windows-side handover protocol in remote_claude.md). When/if Windows
+# tests are added, extend the matrix here. See tasks.md #11.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ['3.10', '3.11', '3.12']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Validate Python syntax across server + installer
+        run: |
+          python -c "import ast, glob; [ast.parse(open(f).read()) for f in glob.glob('foundry-server/**/*.py', recursive=True) + glob.glob('installer/*.py')]"
+
+      - name: Validate JSON templates
+        run: |
+          python -c "import json; json.load(open('templates/.vscode/mcp.json'))"
+
+      - name: Run foundry-server unit tests
+        working-directory: foundry-server
+        run: |
+          python -m unittest tests.test_foundry_server -v
+
+      - name: Installer smoke test (isolated prefix, --skip-smoke)
+        run: |
+          python installer/install-foundry.py --yes --prefix "${RUNNER_TEMP}/foundry-ci-${{ matrix.os }}-${{ matrix.python-version }}" --skip-smoke

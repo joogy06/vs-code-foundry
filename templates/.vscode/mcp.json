@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json.schemastore.org/mcp.json",
+  "_comment": "VS Code Copilot MCP config for vs-code-foundry workspaces. Two servers: foundry-server (@foundry/@forge/@bob/@alf/@pa cascade) and personal-os-server (@kit universal altitude). Top-level key is 'servers' (NOT 'mcpServers' like Claude Code's .mcp.json). See docs/architecture.md.",
+
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "foundry-codex-key",
+      "description": "Optional: Codex API key (leave empty to use codex CLI OAuth)",
+      "password": true
+    },
+    {
+      "type": "promptString",
+      "id": "foundry-gemini-key",
+      "description": "Optional: Gemini API key (leave empty to use gemini CLI OAuth)",
+      "password": true
+    }
+  ],
+
+  "servers": {
+    "foundry": {
+      "type": "stdio",
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": [
+        "-u",
+        "{{FOUNDRY_SERVER_PATH}}"
+      ],
+      "env": {
+        "FOUNDRY_HOME": "{{FOUNDRY_HOME}}",
+        "FOUNDRY_WORKSPACE": "${workspaceFolder}",
+        "FOUNDRY_LOG_LEVEL": "INFO"
+      },
+      "dev": {
+        "watch": "{{FOUNDRY_SERVER_WATCH_GLOB}}",
+        "debug": { "type": "debugpy" }
+      }
+    },
+    "personal-os": {
+      "type": "stdio",
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": [
+        "-u",
+        "{{PERSONAL_OS_SERVER_PATH}}"
+      ],
+      "env": {
+        "FOUNDRY_HOME": "{{FOUNDRY_HOME}}",
+        "PERSONAL_OS_HOME": "{{PERSONAL_OS_HOME}}",
+        "PERSONAL_OS_WORKSPACE_ROOT": "${workspaceFolder}"
+      }
+    }
+  }
+}

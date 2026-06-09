@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "personal-os": {
+      "type": "stdio",
+      "command": "{{PYTHON_EXECUTABLE}}",
+      "args": [
+        "{{PERSONAL_OS_SERVER_PATH}}"
+      ],
+      "env": {
+        "PERSONAL_OS_HOME": "{{PERSONAL_OS_HOME}}",
+        "PERSONAL_OS_WORKSPACE_ROOT": "{{WORKSPACE_ROOT}}"
+      }
+    }
+  }
+}

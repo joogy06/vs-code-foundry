@@ -1,0 +1,53 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Personal-os runtime / install artifacts (should never be committed in source repo)
+.vs-code-personal-os/
+.personal-os-backup/
+
+# Foundry runtime artifacts (in case foundry is co-installed during dev)
+.vs-code-foundry/
+.foundry-backup/
+
+# Editor
+*.swp
+*.swo
+.vscode/settings.json
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# KIT runtime state if any leaks into the repo dir during local dev
+kit.db
+events.jsonl
+config.json
+secrets.json
+inbox/
+outbox/
+cache/
+state/last-session.json
+state/scratchpad/
+morning-brief.md
+personas-registry.json
+workspaces.json
+
+# Forge / Bob working state — session.key is a SECRET (0600); never commit
+.forge/session.key
+.forge/*.key
+
+# Bob's per-run ledger working state (transient — the signed contract map in
+# progress/ is the durable record; integration-ledger.md is kept under progress/)
+.ledger/
+
+# But keep the integration ledger if it surfaces under progress/
+# (progress/ contents are committed)

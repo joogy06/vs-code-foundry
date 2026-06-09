@@ -1,0 +1,1453 @@
+schema_version: "1.0.0"
+revision: 4
+design_doc: "docs/plans/2026-06-08-dynamic-perspective-dispatch-design.md"
+generated_at: "2026-06-08T11:30:00Z"
+generated_by: "component-contract-mapping@1.0.0"
+
+# vs-code-foundry rev 4 (v0.5 dynamic perspective dispatch cycle).
+# Rev 4 ADDS: model-roster (roster.py perspective-plan resolver), persona-proposer,
+# persona-steelman; UPDATES foundry-capabilities-tool (+perspective_policy sibling key;
+# recommended_routing frozen), the four coordinator personas (+proposer/steelman callees,
+# perspective dispatch + 3-fact synthesis), persona-challenger/analyst (model-agnostic
+# cross-vendor recast), foundry-server (config deep-merge), installer-foundry
+# (config-preserve + roster.py deploy); ADDS FLOW-008. Rev 3 entries preserved verbatim.
+# vs-code-foundry rev 3 (v0.4 env-adaptive cascade cycle, tasks #46/#47).
+# Rev 2 (v0.3.0 merge baseline, design_doc docs/plans/2026-05-18-personal-os-
+# merge-design.md) is superseded; rev 1 remains frozen at personal-os/progress/.
+# Rev 3 adds: foundry-env-scanner (C1), foundry-capabilities-tool (C2),
+# refresh-capabilities-script (C3), persona-challenger + persona-analyst (C6),
+# and capability-routing call-graph edges on the four cascade personas (C5).
+# Granularity: servers + major modules + personas + installer (per-tool
+# decomposition deferred). Most I/O shapes are kind: opaque since the v1
+# 18-type registry is PII/finance focused; technical metadata uses
+# semantic_type: technical from the closed list.
+
+types: {}
+
+components:
+
+  # Personas (6) — VS Code Copilot custom-agent definitions
+
+  - id: persona-alf
+    purpose: "Reviewer persona — adversarial review of bob's deliverables; declares pass/fail with evidence"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/alf.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-alf/"
+    inputs:
+      - name: review_request
+        kind: opaque
+        opaque_reason: "Markdown review brief authored by forge/bob describing what to inspect; free-form prose"
+        opaque_fixture_source: "tests/fixtures/persona-alf/review_request/"
+    outputs:
+      - name: review_verdict
+        kind: opaque
+        opaque_reason: "Markdown verdict body with pass/fail + evidence; consumed by forge or user, no machine schema"
+        opaque_fixture_source: "tests/fixtures/persona-alf/review_verdict/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "foundry-server MCP tools (advisory)"
+    callers:
+      - persona-forge
+      - persona-bob
+      - persona-foundry
+    callees:
+      - persona-challenger
+      - persona-analyst
+      - persona-proposer
+      - persona-steelman
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent via agents/alf.agent.md frontmatter"
+      - "May call foundry-server tools via MCP for evidence-gathering"
+      - "Tier-0 capability floor: parallel runSubagent fan-out to persona-challenger/persona-analyst when external CLIs unavailable (rev 3, #47)"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Persona file parses as valid frontmatter+body"
+      - "model: field uses display-name string (R9)"
+      - "tools: list does not exceed budget (R4 — 128 cap)"
+      - "Body references @forge/@bob using @name syntax"
+      - "tools: includes 'agent'; body contains '## Capability floor (Tier 0)' section; no ungated foundry_codex/foundry_gemini references (rev 3 tripwires)"
+    test_scenarios:
+      - id: TS-alf-frontmatter
+        description: "Persona frontmatter parses; model display-name and tools list are well-formed"
+        fixture_refs: [review_request]
+      - id: TS-alf-handoff-buttons
+        description: "handoffs: declarations produce clickable buttons in VS Code Copilot Chat"
+        fixture_refs: [review_request]
+
+  - id: persona-bob
+    purpose: "Execution persona — implements forge's approved design via work packages; commits to feature branch"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/bob.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-bob/"
+    inputs:
+      - name: execution_brief
+        kind: opaque
+        opaque_reason: "Markdown brief from forge with WP decomposition + approved design; free-form prose"
+        opaque_fixture_source: "tests/fixtures/persona-bob/execution_brief/"
+    outputs:
+      - name: commit_set
+        kind: opaque
+        opaque_reason: "One or more git commits on a feature branch; tracked via git log, not a structured payload"
+        opaque_fixture_source: "tests/fixtures/persona-bob/commit_set/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "foundry-server MCP tools (foundry_execute, foundry_skill_invoke)"
+      - "git CLI"
+    callers:
+      - persona-forge
+      - persona-foundry
+    callees:
+      - persona-alf
+      - foundry-server
+      - persona-challenger
+      - persona-analyst
+      - persona-proposer
+      - persona-steelman
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent"
+      - "Invokes foundry-server tools for skill execution + status reporting"
+      - "Hands off to @alf for review on completion"
+      - "Tier-0 capability floor: parallel runSubagent fan-out to persona-challenger/persona-analyst when external CLIs unavailable (rev 3, #47)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Persona file passes frontmatter validation"
+      - "agents: allowlist permits handoff to @alf"
+      - "tools: includes foundry/* namespace"
+      - "Body follows the WP-by-WP execution protocol"
+    test_scenarios:
+      - id: TS-bob-frontmatter
+        description: "Persona frontmatter parses and declares correct subagent allowlist"
+        fixture_refs: [execution_brief]
+      - id: TS-bob-execute-roundtrip
+        description: "@bob receives an execution brief and produces commits + an @alf handoff prompt"
+        fixture_refs: [execution_brief]
+
+  - id: persona-forge
+    purpose: "Design persona — explores user intent, runs design dialogue, produces approved design doc + WP plan"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/forge.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-forge/"
+    inputs:
+      - name: design_brief
+        kind: opaque
+        opaque_reason: "Free-form natural-language task description from the user or @foundry; the design seed"
+        opaque_fixture_source: "tests/fixtures/persona-forge/design_brief/"
+    outputs:
+      - name: design_doc
+        kind: opaque
+        opaque_reason: "Markdown design document committed under docs/plans/<date>-<topic>.md; structured prose, not machine schema"
+        opaque_fixture_source: "tests/fixtures/persona-forge/design_doc/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "foundry-server MCP tools (foundry_design, foundry_codex, foundry_gemini)"
+    callers:
+      - persona-foundry
+    callees:
+      - persona-bob
+      - persona-alf
+      - foundry-server
+      - persona-challenger
+      - persona-analyst
+      - persona-proposer
+      - persona-steelman
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent"
+      - "May invoke @bob for execution and @alf for review handoff"
+      - "Uses foundry_codex / foundry_gemini for cross-CLI deliberation WHEN AVAILABLE (Tier 2)"
+      - "Tier-0 capability floor: parallel runSubagent fan-out to persona-challenger/persona-analyst when external CLIs unavailable (rev 3, #47)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Persona file passes frontmatter validation"
+      - "agents: allowlist permits @bob and @alf handoffs"
+      - "Body documents the design phases (intent → dialogue → doc → spec review → WP plan)"
+    test_scenarios:
+      - id: TS-forge-frontmatter
+        description: "Persona frontmatter parses; allowlist includes downstream personas"
+        fixture_refs: [design_brief]
+      - id: TS-forge-design-cycle
+        description: "Receives a design brief and produces a committed design doc + WP decomposition"
+        fixture_refs: [design_brief]
+
+  - id: persona-foundry
+    purpose: "Entry-point persona — routes user tasks to forge/bob/alf based on complexity; the universal foundry handle"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/foundry.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-foundry/"
+    inputs:
+      - name: user_task
+        kind: opaque
+        opaque_reason: "Free-form natural-language request typed by the user in VS Code Copilot Chat"
+        opaque_fixture_source: "tests/fixtures/persona-foundry/user_task/"
+    outputs:
+      - name: routed_handoff
+        kind: opaque
+        opaque_reason: "A handoff prompt sent (or surfaced as a button) to one of forge/bob/alf; free-form prose"
+        opaque_fixture_source: "tests/fixtures/persona-foundry/routed_handoff/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+    callers: []
+    callees:
+      - persona-forge
+      - persona-bob
+      - persona-alf
+      - persona-kit
+      - persona-challenger
+      - persona-analyst
+      - persona-proposer
+      - persona-steelman
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent"
+      - "Allowlist permits delegation to forge/bob/alf/kit"
+      - "Tier-0 capability floor: parallel runSubagent fan-out to persona-challenger/persona-analyst when external CLIs unavailable (rev 3, #47)"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Persona file passes frontmatter validation"
+      - "agents: allowlist includes forge/bob/alf/kit"
+      - "Body documents the complexity-based routing rules"
+    test_scenarios:
+      - id: TS-foundry-routing
+        description: "@foundry routes simple tasks to direct execution and complex tasks to @forge"
+        fixture_refs: [user_task]
+      - id: TS-foundry-frontmatter
+        description: "Persona frontmatter parses; allowlist includes all four downstream personas"
+        fixture_refs: [user_task]
+
+  - id: persona-kit
+    purpose: "Universal-altitude persona — cross-workspace task tracking, day planning, outbox/inbox routing"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/kit.agent.md"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "tests/fixtures/persona-kit/"
+    inputs:
+      - name: kit_request
+        kind: opaque
+        opaque_reason: "Natural-language request to @kit (task creation, status query, prompt routing); free-form"
+        opaque_fixture_source: "tests/fixtures/persona-kit/kit_request/"
+    outputs:
+      - name: kit_response
+        kind: opaque
+        opaque_reason: "Reply assembled from personal-os-server tool results; markdown body, no machine schema"
+        opaque_fixture_source: "tests/fixtures/persona-kit/kit_response/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "personal-os-server MCP tools (kit_*)"
+      - "foundry-server tasks.db (read-only)"
+    callers:
+      - persona-foundry
+    callees:
+      - personal-os-server
+      - foundry-server
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent"
+      - "Uses personal-os/* tools for all state mutations"
+      - "Reads foundry's ~/.vs-code-foundry/tasks.db via sqlite3 read-only URI for cross-workspace visibility"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Persona file passes frontmatter validation"
+      - "tools: includes personal-os/* namespace"
+      - "Body documents HARD-RULE constraints (read-only foundry state)"
+      - "agents: allowlist (if any) restricted per least-privilege"
+    test_scenarios:
+      - id: TS-kit-frontmatter
+        description: "Persona frontmatter parses; declares correct tools namespace and least-privilege allowlist"
+        fixture_refs: [kit_request]
+      - id: TS-kit-cross-workspace
+        description: "@kit responds to a status query by combining kit_status with foundry_status read-only"
+        fixture_refs: [kit_request]
+
+  - id: persona-pa
+    purpose: "Personal-assistant persona — quick lookups, notes, lightweight task management before forge cycle"
+    owner_wp: WP-08
+    source_paths:
+      - "agents/pa.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-pa/"
+    inputs:
+      - name: pa_request
+        kind: opaque
+        opaque_reason: "Lightweight natural-language ask (lookup, note, simple task); free-form"
+        opaque_fixture_source: "tests/fixtures/persona-pa/pa_request/"
+    outputs:
+      - name: pa_response
+        kind: opaque
+        opaque_reason: "Conversational reply; may include task creation acknowledgement"
+        opaque_fixture_source: "tests/fixtures/persona-pa/pa_response/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "foundry-server MCP tools (foundry_task_*)"
+    callers: []
+    callees:
+      - foundry-server
+    integration_points:
+      - "Loaded as VS Code Copilot custom agent"
+      - "Invokes foundry_task_create / list / get / update"
+    flow_entry_point: true
+    flow_terminal: true
+    success_criteria:
+      - "Persona file passes frontmatter validation"
+      - "tools: includes foundry/foundry_task_* tools"
+    test_scenarios:
+      - id: TS-pa-frontmatter
+        description: "Persona frontmatter parses; tools include foundry_task_*"
+        fixture_refs: [pa_request]
+      - id: TS-pa-task-create
+        description: "@pa creates a foundry task and confirms back to the user"
+        fixture_refs: [pa_request]
+
+  # Foundry-server (MCP server core + internal modules)
+
+  - id: foundry-server
+    purpose: "JSON-RPC 2.0 over stdio MCP server; dispatches 15 foundry_* tools; manages jobs and skill registry"
+    owner_wp: WP-04
+    source_paths:
+      - "foundry-server/foundry_server.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/foundry-server/"
+    inputs:
+      - name: jsonrpc_request
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 request envelope on stdin (method, params, id); the shape is the MCP protocol contract, not a domain type"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-server/jsonrpc_request/"
+      - name: foundry_home
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to ~/.vs-code-foundry/ (or override via FOUNDRY_HOME env); resolves config + state files"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-server/foundry_home/"
+    outputs:
+      - name: jsonrpc_response
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 response envelope on stdout; MCP protocol contract"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-server/jsonrpc_response/"
+      - name: task_handle
+        semantic_type: technical
+        technical: id
+    dependencies:
+      - "stdlib: sys, json, sqlite3, threading, pathlib, subprocess"
+      - "foundry-skill-registry (internal module)"
+      - "foundry-job-manager (internal module)"
+    callers:
+      - persona-forge
+      - persona-bob
+      - persona-pa
+      - persona-kit
+      - personal-os-server
+      - installer-foundry
+    callees:
+      - foundry-skill-registry
+      - foundry-job-manager
+      - foundry-capabilities-tool
+      - foundry-env-scanner
+    integration_points:
+      - "MCP stdio JSON-RPC 2.0; protocolVersion 2025-11-25 (R3)"
+      - "Declares tools.tasks: true AND top-level tasks: {} in initialize response (R3 M3 fix)"
+      - "Long-running tools return Task handles, never block"
+      - "Optional subprocess invocations: codex, gemini, claude (when bridge enabled)"
+      - "Registered in workspace .vscode/mcp.json as 'foundry-server'"
+      - "First-start daemon-thread capability scan when capabilities.json missing; initialize never blocks on probes (rev 3, #46)"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Initialize handshake advertises 16 tools (17 if foundry_claude bridge enabled) — rev 3 adds foundry_capabilities"
+      - "Every tools/call routes to the correct FoundryTools method"
+      - "Unknown method returns JSON-RPC -32601"
+      - "Server shuts down cleanly on stdin EOF"
+      - "initialize latency unchanged by capability scanning (daemon thread only)"
+    test_scenarios:
+      - id: TS-foundry-initialize
+        description: "Initialize handshake returns tools list and capabilities (tools.tasks + tasks: {})"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-foundry-dispatch
+        description: "tools/call dispatches to FoundryTools and returns a result envelope"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-foundry-unknown-method
+        description: "Unknown method yields a JSON-RPC -32601 error envelope"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-foundry-foundry-home-env
+        description: "FOUNDRY_HOME env override resolves config + state to the override path"
+        fixture_refs: [foundry_home]
+
+  - id: foundry-skill-registry
+    purpose: "Enumerates skills under ~/.copilot/skills/ (and optionally ~/.claude/skills/ when dual-opt-in); backs foundry_skill_list/invoke"
+    owner_wp: WP-04
+    source_paths:
+      - "foundry-server/foundry_server.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/foundry-skill-registry/"
+    inputs:
+      - name: skills_root
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to ~/.copilot/skills/ (and optionally ~/.claude/skills/); walked for SKILL.md frontmatter"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-skill-registry/skills_root/"
+      - name: include_claude_flag
+        semantic_type: technical
+        technical: internal_ref
+    outputs:
+      - name: skill_listing
+        kind: opaque
+        opaque_reason: "List of {name, description, path, source} entries from parsed SKILL.md frontmatter; structure stable but contents free-form"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-skill-registry/skill_listing/"
+    dependencies:
+      - "stdlib: pathlib, re (frontmatter parser)"
+    callers:
+      - foundry-server
+    callees: []
+    integration_points:
+      - "Reads ~/.copilot/skills/ always (post v0.2.0 canonical path)"
+      - "Reads ~/.claude/skills/ ONLY when config.read_claude_skills=true AND caller passes include_claude=true (R2 dual-opt-in, F4 fix)"
+      - "Backward-compat symlink ~/.vs-code-foundry/skills/vs-code-copilot-foundry consulted in v0.2.x (removable in v0.3.x)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Lists every SKILL.md under ~/.copilot/skills/ with name + description + path"
+      - "Does NOT read ~/.claude/skills/ unless both opt-in flags set (R2)"
+      - "Invalid frontmatter yields a structured warning, not a crash"
+    test_scenarios:
+      - id: TS-skillreg-copilot-only
+        description: "Lists skills from ~/.copilot/skills/ when include_claude=false"
+        fixture_refs: [skills_root]
+      - id: TS-skillreg-dual-opt-in
+        description: "Lists skills from both roots only when read_claude_skills=true AND include_claude=true"
+        fixture_refs: [skills_root, include_claude_flag]
+
+  - id: foundry-job-manager
+    purpose: "Tracks long-running foundry_* tool invocations; returns Task handles; streams progress; supports cancel"
+    owner_wp: WP-04
+    source_paths:
+      - "foundry-server/foundry_server.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/foundry-job-manager/"
+    inputs:
+      - name: job_request
+        kind: opaque
+        opaque_reason: "Tool invocation request envelope (tool name + params + caller id); routed via FoundryTools"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-job-manager/job_request/"
+    outputs:
+      - name: task_handle
+        semantic_type: technical
+        technical: id
+      - name: job_status
+        kind: opaque
+        opaque_reason: "Status snapshot (state, progress %, last log line, optional error); shape stable, content free-form"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-job-manager/job_status/"
+    dependencies:
+      - "stdlib: threading, queue, sqlite3, time"
+      - "tasks.db at $FOUNDRY_HOME/tasks.db"
+    callers:
+      - foundry-server
+    callees: []
+    integration_points:
+      - "Persists job rows to tasks.db (WAL mode, threading.Lock-protected writes)"
+      - "Streams progress via MCP Tasks primitive (R3)"
+      - "foundry_status and foundry_cancel tools read/mutate job rows here"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Job submission returns a Task handle synchronously, never blocks"
+      - "Status reads reflect latest progress within ~1s"
+      - "Cancel marks the job as cancelled and the worker exits cleanly"
+      - "tasks.db corruption test recovers via PRAGMA integrity_check"
+    test_scenarios:
+      - id: TS-jobmgr-submit
+        description: "Submitting a tool invocation returns a Task handle immediately"
+        fixture_refs: [job_request]
+      - id: TS-jobmgr-status-stream
+        description: "Status reads track progress until terminal state"
+        fixture_refs: [job_request]
+      - id: TS-jobmgr-cancel
+        description: "Cancel transitions a running job to cancelled and stops the worker"
+        fixture_refs: [job_request]
+
+  # Personal-os-server (MCP server core + internal modules)
+
+  - id: personal-os-server
+    purpose: "JSON-RPC 2.0 over stdio MCP server; dispatches 14 kit_* tools; the personal-os subsystem's core"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/personal_os_server.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-server/"
+    inputs:
+      - name: jsonrpc_request
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 request envelope on stdin (method, params, id); MCP protocol contract"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-server/jsonrpc_request/"
+      - name: personal_os_home
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to ~/.vs-code-foundry/personal-os/ (or override via PERSONAL_OS_HOME env)"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-server/personal_os_home/"
+      - name: foundry_home_ro
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to foundry's ~/.vs-code-foundry/ root (READ-ONLY); enables cross-workspace persona-zoo enumeration"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-server/foundry_home_ro/"
+    outputs:
+      - name: jsonrpc_response
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 response envelope on stdout; MCP protocol contract"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-server/jsonrpc_response/"
+    dependencies:
+      - "stdlib: sys, json, sqlite3, threading, pathlib"
+      - "personal-os-db (internal module)"
+      - "personal-os-events (internal module)"
+      - "personal-os-state (internal module)"
+      - "personal-os-brief (internal module)"
+      - "personal-os-tools (internal module collection)"
+    callers:
+      - persona-kit
+      - installer-foundry
+    callees:
+      - personal-os-db
+      - personal-os-events
+      - personal-os-state
+      - personal-os-brief
+      - personal-os-tools
+      - foundry-server
+    integration_points:
+      - "MCP stdio JSON-RPC 2.0; protocolVersion 2025-11-25 (R3)"
+      - "Registered in workspace .vscode/mcp.json as 'personal-os-server'"
+      - "Reads foundry's ~/.vs-code-foundry/tasks.db via sqlite3 ?mode=ro URI for kit_health/kit_status (R2 of personal-os)"
+      - "Honours PERSONAL_OS_HOME + FOUNDRY_HOME env overrides"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Initialize handshake advertises 14 kit_* tools"
+      - "FOUNDRY_HOME env override is honoured (WP-09 new test)"
+      - "Read-only access to foundry tasks.db never acquires a write lock"
+      - "43 unit tests pass (target post-WP-09)"
+    test_scenarios:
+      - id: TS-personalos-initialize
+        description: "Initialize handshake returns 14 kit_* tools"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-personalos-foundry-home-env
+        description: "FOUNDRY_HOME override redirects persona-zoo enumeration to the override path"
+        fixture_refs: [foundry_home_ro]
+      - id: TS-personalos-ro-foundry-db
+        description: "Reading foundry tasks.db opens with ?mode=ro and never blocks foundry writers"
+        fixture_refs: [foundry_home_ro]
+
+  - id: personal-os-db
+    purpose: "SQLite WAL-mode database module — tasks, sessions, delegations, personas; single-writer threading.Lock"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/db.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-db/"
+    inputs:
+      - name: db_path
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to kit.db; opens with WAL + busy_timeout=5000 + PRAGMA user_version"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-db/db_path/"
+      - name: row_payload
+        kind: opaque
+        opaque_reason: "Free-form domain record (task / session / delegation / persona); column set known but values are user data"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-db/row_payload/"
+    outputs:
+      - name: row_id
+        semantic_type: technical
+        technical: id
+      - name: row_set
+        kind: opaque
+        opaque_reason: "List of dict rows from a SELECT; column names stable, values free-form"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-db/row_set/"
+    dependencies:
+      - "stdlib: sqlite3, threading, pathlib"
+    callers:
+      - personal-os-server
+      - personal-os-tools
+      - personal-os-brief
+    callees: []
+    integration_points:
+      - "Opens kit.db with PRAGMA journal_mode=WAL, busy_timeout=5000"
+      - "All write paths acquire the module-level threading.Lock (single-writer)"
+      - "Schema migrations gated by PRAGMA user_version"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Concurrent reads + single writer do not deadlock"
+      - "Schema migrations are idempotent (re-running yields the same user_version)"
+      - "Corrupted DB recovers via integrity_check + rebuild"
+    test_scenarios:
+      - id: TS-db-init-schema
+        description: "Fresh DB init creates all tables and sets user_version"
+        fixture_refs: [db_path]
+      - id: TS-db-concurrent-reads
+        description: "Two reader threads + one writer thread do not deadlock"
+        fixture_refs: [db_path, row_payload]
+
+  - id: personal-os-events
+    purpose: "Append-only JSON-lines event log under personal-os/events.jsonl; structured audit trail"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/events.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-events/"
+    inputs:
+      - name: event_record
+        kind: opaque
+        opaque_reason: "Event payload (type, actor, target, payload); structure stable but field values are free-form domain data"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-events/event_record/"
+    outputs:
+      - name: event_id
+        semantic_type: technical
+        technical: event_id
+      - name: event_timestamp
+        semantic_type: iso_8601_datetime
+    dependencies:
+      - "stdlib: json, pathlib, datetime, threading"
+    callers:
+      - personal-os-server
+      - personal-os-tools
+    callees: []
+    integration_points:
+      - "Append-only writes to events.jsonl with threading.Lock-protected fsync"
+      - "Rotation policy: size-based or daily (deferred to a future revision)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Each write produces a single newline-terminated JSON object"
+      - "Concurrent writers serialize cleanly; no interleaved lines"
+      - "fsync called after each append (durability)"
+    test_scenarios:
+      - id: TS-events-append
+        description: "Appending an event produces a parseable JSON line with an event_id and ISO timestamp"
+        fixture_refs: [event_record]
+      - id: TS-events-concurrent-writers
+        description: "Two writer threads produce two distinct, well-formed lines with no interleaving"
+        fixture_refs: [event_record]
+
+  - id: personal-os-state
+    purpose: "Session state cache + persona-zoo enumerator; reads foundry's agents/ and config under FOUNDRY_HOME"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/state.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-state/"
+    inputs:
+      - name: foundry_home_ro
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to foundry's home; resolved via FOUNDRY_HOME env override or default ~/.vs-code-foundry/"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-state/foundry_home_ro/"
+    outputs:
+      - name: persona_zoo_listing
+        kind: opaque
+        opaque_reason: "List of {persona_name, source_path, model_display_name} from parsed agents/*.agent.md frontmatter"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-state/persona_zoo_listing/"
+    dependencies:
+      - "stdlib: pathlib, re (frontmatter parser)"
+    callers:
+      - personal-os-server
+      - personal-os-tools
+      - personal-os-brief
+    callees: []
+    integration_points:
+      - "Walks $FOUNDRY_HOME/agents/*.agent.md for persona enumeration"
+      - "Honours FOUNDRY_HOME env override (WP-09 update)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Enumerates all coordinator personas (6) under foundry's agents/ plus any worker personas present (8 files post-v0.4 — rev 3: never assert a hardcoded total)"
+      - "FOUNDRY_HOME override redirects enumeration"
+      - "Missing/empty agents/ directory yields an empty listing, not a crash"
+    test_scenarios:
+      - id: TS-state-persona-zoo
+        description: "Enumerator returns the 6 coordinator personas (plus workers when present) with model display-name parsed"
+        fixture_refs: [foundry_home_ro]
+      - id: TS-state-env-override
+        description: "FOUNDRY_HOME env override redirects persona-zoo enumeration"
+        fixture_refs: [foundry_home_ro]
+
+  - id: personal-os-brief
+    purpose: "Daily brief composer — assembles kit_status output from db + state + events; markdown rendering"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/brief.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-brief/"
+    inputs:
+      - name: brief_query
+        kind: opaque
+        opaque_reason: "Query parameters (date window, scope, filters); structure stable, values free-form"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-brief/brief_query/"
+    outputs:
+      - name: daily_brief
+        kind: opaque
+        opaque_reason: "Markdown brief body with sections (open tasks, due today, persona-zoo, recent events); free-form prose"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-brief/daily_brief/"
+    dependencies:
+      - "personal-os-db"
+      - "personal-os-state"
+    callers:
+      - personal-os-tools
+      - personal-os-server
+    callees:
+      - personal-os-db
+      - personal-os-state
+    integration_points:
+      - "Composes kit_status and kit_refresh outputs"
+      - "Reads from personal-os-db (RO during compose) and personal-os-state"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Brief renders deterministically for a fixed input set"
+      - "Sections are stable across calls (open tasks / due today / persona-zoo / events)"
+    test_scenarios:
+      - id: TS-brief-compose
+        description: "kit_status compose returns markdown with all four sections present"
+        fixture_refs: [brief_query]
+      - id: TS-brief-empty-state
+        description: "Empty DB + empty events yields a brief with all sections empty but well-formed"
+        fixture_refs: [brief_query]
+
+  - id: personal-os-tools
+    purpose: "Tool-handler collection under tools/ subpackage — tasks/status/bootstrap/outbox/inbox/prefs/registry; implements kit_* dispatch"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os/personal-os-server/tools/__init__.py"
+      - "personal-os/personal-os-server/tools/_common.py"
+      - "personal-os/personal-os-server/tools/bootstrap.py"
+      - "personal-os/personal-os-server/tools/inbox.py"
+      - "personal-os/personal-os-server/tools/outbox.py"
+      - "personal-os/personal-os-server/tools/prefs.py"
+      - "personal-os/personal-os-server/tools/registry.py"
+      - "personal-os/personal-os-server/tools/status.py"
+      - "personal-os/personal-os-server/tools/tasks.py"
+    test_paths:
+      unit: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os/personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os/personal-os-server/tests/"
+    fixtures_path: "personal-os/personal-os-server/tests/fixtures/personal-os-tools/"
+    inputs:
+      - name: tool_params
+        kind: opaque
+        opaque_reason: "Tool-specific parameter envelope (kit_task_create payload, kit_queue_prompt payload, etc.); shape varies per tool"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-tools/tool_params/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "Tool-specific result envelope; shape varies per tool but always MCP-compatible content blocks"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-tools/tool_result/"
+      - name: outbox_prompt
+        kind: opaque
+        opaque_reason: "Prompt body queued for another workspace's inbox via kit_queue_prompt; markdown body + addressing metadata"
+        opaque_fixture_source: "personal-os/personal-os-server/tests/fixtures/personal-os-tools/outbox_prompt/"
+    dependencies:
+      - "personal-os-db"
+      - "personal-os-events"
+      - "personal-os-state"
+      - "personal-os-brief"
+    callers:
+      - personal-os-server
+    callees:
+      - personal-os-db
+      - personal-os-events
+      - personal-os-state
+      - personal-os-brief
+    integration_points:
+      - "Each module exports a small handler set; personal-os-server dispatches kit_* to the right module"
+      - "kit_queue_prompt writes prompt files to a target workspace's inbox/ directory"
+      - "kit_inbox_list reads the local workspace's inbox/ directory"
+      - "kit_register_workspace records workspace metadata in the personal-os-db registry table"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "All 14 kit_* tool handlers return MCP-compatible result envelopes"
+      - "kit_queue_prompt + kit_inbox_resolve round-trip a prompt cleanly"
+      - "kit_register_workspace persists workspace metadata"
+    test_scenarios:
+      - id: TS-tools-task-create
+        description: "kit_task_create persists a row and returns the new task_id"
+        fixture_refs: [tool_params]
+      - id: TS-tools-queue-prompt
+        description: "kit_queue_prompt writes a prompt file to the target inbox/ directory"
+        fixture_refs: [tool_params]
+      - id: TS-tools-inbox-roundtrip
+        description: "Queue + list + resolve cycle leaves the inbox empty and an audit event in events.jsonl"
+        fixture_refs: [tool_params]
+
+  # Installer + verifier
+
+  - id: installer-foundry
+    purpose: "Cross-platform Python installer; installs foundry-server, personas, optional personal-os payload; merges workspace .vscode/mcp.json"
+    owner_wp: WP-13
+    source_paths:
+      - "installer/install-foundry.py"
+      - "installer/install-foundry.sh"
+      - "installer/install-foundry.cmd"
+      - "installer/install-foundry.ps1"
+      - "installer/install-personal-os.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/installer-foundry/"
+    inputs:
+      - name: install_args
+        kind: opaque
+        opaque_reason: "CLI flags (--yes, --prefix, --with-personal-os, --migrate-legacy, --skip-smoke); CLI surface, not a domain type"
+        opaque_fixture_source: "tests/fixtures/installer-foundry/install_args/"
+      - name: workspace_mcp_json
+        kind: opaque
+        opaque_reason: "Existing or absent .vscode/mcp.json contents; merge logic handles 4 cases (absent / has foundry / has personal-os / has neither)"
+        opaque_fixture_source: "tests/fixtures/installer-foundry/workspace_mcp_json/"
+    outputs:
+      - name: install_report
+        kind: opaque
+        opaque_reason: "Stdout report (steps taken, files written, smoke result); free-form text"
+        opaque_fixture_source: "tests/fixtures/installer-foundry/install_report/"
+      - name: install_exit_code
+        semantic_type: technical
+        technical: id
+    dependencies:
+      - "stdlib only (R8)"
+      - "Python 3.10+ (R8)"
+    callers: []
+    callees:
+      - foundry-server
+      - personal-os-server
+      - workspace-verifier
+      - foundry-env-scanner
+      - model-roster
+    integration_points:
+      - "Writes ~/.vs-code-foundry/ tree (server, config, state)"
+      - "Writes ~/.copilot/skills/vs-code-copilot-foundry/ (R2: MS-standardized global skill path)"
+      - "Optional ~/.vs-code-foundry/personal-os/ tree when --with-personal-os (default ON)"
+      - "Merges workspace .vscode/mcp.json with sys.executable absolute path (R5)"
+      - "Fail-fast on legacy ~/.vs-code-personal-os/ unless --migrate-legacy passed"
+      - "Backs up existing .vscode/mcp.json to .foundry-backup/<ts>/"
+      - "Writes capabilities.json at install end via foundry-env-scanner; --refresh-capabilities flag rewrites manifest only; deploys foundry_env.py + refresh_capabilities.py beside server file; prints tier-verdict banner (rev 3, #46)"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Cross-platform Python detection (python / python3 / py)"
+      - "Workspace mcp.json contains both 'foundry-server' and 'personal-os-server' entries when --with-personal-os"
+      - "Backward-compat symlink at ~/.vs-code-foundry/skills/vs-code-copilot-foundry resolves"
+      - "Windows hardening rules (R1) preserved in .cmd / .ps1 wrappers"
+      - "install-personal-os.py shim delegates cleanly to install-foundry.py --with-personal-os"
+    test_scenarios:
+      - id: TS-installer-fresh
+        description: "Fresh install with --with-personal-os produces both server entries in mcp.json"
+        fixture_refs: [install_args]
+      - id: TS-installer-mcp-merge
+        description: "Existing mcp.json with only foundry-server gets personal-os-server added without dropping foundry"
+        fixture_refs: [workspace_mcp_json]
+      - id: TS-installer-legacy-fail-fast
+        description: "Detects legacy ~/.vs-code-personal-os/ and refuses to proceed without --migrate-legacy"
+        fixture_refs: [install_args]
+      - id: TS-installer-windows-hardening
+        description: ".cmd and .ps1 wrappers use -NoProfile -NonInteractive -File only; no -ExecutionPolicy Bypass"
+        fixture_refs: [install_args]
+
+  - id: workspace-verifier
+    purpose: "Read-only verifier — runs 13 G-checks on an installed workspace (mcp.json shape, server entries, persona files, skill family layout, optional personal-os payload, capabilities manifest — rev 3 adds G-check #13)"
+    owner_wp: WP-13
+    source_paths:
+      - "installer/verify-foundry-setup.sh"
+      - "installer/verify-foundry-setup.cmd"
+      - "installer/verify-foundry-setup.ps1"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/workspace-verifier/"
+    inputs:
+      - name: workspace_root
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to a workspace directory containing .vscode/mcp.json + .github/copilot-instructions.md + .github/agents/"
+        opaque_fixture_source: "tests/fixtures/workspace-verifier/workspace_root/"
+    outputs:
+      - name: verifier_report
+        kind: opaque
+        opaque_reason: "Human-readable report with one line per G-check (PASS/FAIL/SKIP) + summary; free-form text"
+        opaque_fixture_source: "tests/fixtures/workspace-verifier/verifier_report/"
+      - name: verifier_exit_code
+        semantic_type: technical
+        technical: id
+    dependencies:
+      - "POSIX sh OR Windows cmd/pwsh (R1)"
+      - "Read-only filesystem access; never writes"
+    callers:
+      - installer-foundry
+    callees: []
+    integration_points:
+      - "Verifies .vscode/mcp.json has 'foundry-server' (and 'personal-os-server' when payload installed)"
+      - "Verifies ~/.copilot/skills/vs-code-copilot-foundry/ skill family layout"
+      - "Verifies agents/ has the 6 coordinator persona files by name (foundry/forge/bob/alf/pa/kit — rev 3 fixes the pre-existing 5-name G3 gap); worker personas (challenger/analyst) are present-if-globbed, never name-asserted"
+      - "Reports skipped checks for optional payloads instead of failing"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "All 13 G-checks pass on a fresh --with-personal-os install (G-check #13: capabilities.json exists + parses + schema_version 1)"
+      - "Verifier is purely read-only (no writes to ~/.vs-code-foundry/ or workspace)"
+      - "Exit code is non-zero iff any check FAILs (SKIP does not fail)"
+      - "Windows hardening rules (R1) preserved in .cmd / .ps1 wrappers"
+    test_scenarios:
+      - id: TS-verifier-pass-fresh
+        description: "Fresh --with-personal-os install passes all 13 G-checks"
+        fixture_refs: [workspace_root]
+      - id: TS-verifier-skip-personal-os
+        description: "Install without --with-personal-os skips (not fails) personal-os G-checks"
+        fixture_refs: [workspace_root]
+      - id: TS-verifier-readonly
+        description: "Verifier run does not modify any file under workspace or ~/.vs-code-foundry/"
+        fixture_refs: [workspace_root]
+
+  # Env-adaptive cascade components (rev 3 — v0.4, tasks #46/#47)
+
+  - id: foundry-env-scanner
+    purpose: "Shared stdlib capability scanner — bounded binary probes, tier computation, atomic capabilities.json write/read with quarantine + safe default"
+    owner_wp: WP-1
+    source_paths:
+      - "foundry-server/foundry_env.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/foundry-env-scanner/"
+    inputs:
+      - name: probe_targets
+        kind: opaque
+        opaque_reason: "List of binary names to probe (code, copilot, codex, gemini, agy, claude, git); fixed default set, overridable for tests"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-env-scanner/probe_targets/"
+      - name: foundry_home
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to ~/.vs-code-foundry/ (or FOUNDRY_HOME override); resolves capabilities.json location"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-env-scanner/foundry_home/"
+    outputs:
+      - name: capabilities_manifest
+        kind: opaque
+        opaque_reason: "Schema-v1 JSON document (tools, capabilities, tier, tier_label, disclaimer, source); structure stable, presence-only — NEVER contains secrets/auth state (R14)"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-env-scanner/capabilities_manifest/"
+      - name: scan_timestamp
+        semantic_type: iso_8601_datetime
+    dependencies:
+      - "stdlib: shutil, subprocess, json, pathlib, os, datetime"
+    callers:
+      - foundry-server
+      - installer-foundry
+      - refresh-capabilities-script
+      - foundry-capabilities-tool
+    callees: []
+    integration_points:
+      - "probe_binary(): shutil.which + bounded subprocess.run([name, '--version'], timeout=2, shell=False)"
+      - "write_manifest_atomic(): tmp file in same dir + os.replace (atomic on POSIX + NTFS same-volume)"
+      - "read_manifest(): corrupt JSON -> quarantine rename .corrupt-<ts> + DEFAULT_SAFE_MANIFEST (tier 0)"
+      - "Probes both gemini AND agy (gemini CLI retires 2026-06-18; no schema change at cutover)"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Tier matrix correct: codex+gemini present -> 2; copilot only -> 1; none -> 0"
+      - "Manifest contains all schema-v1 required keys and no secret-like content"
+      - "Atomic write never leaves a partial target file"
+      - "Corrupt/missing manifest degrades to DEFAULT_SAFE_MANIFEST, never raises"
+      - "Module imports standalone with stdlib only (R8)"
+    test_scenarios:
+      - id: TS-env-tier-matrix
+        description: "compute_tier returns 2/1/0 for the three canonical probe-result fixtures"
+        fixture_refs: [probe_targets]
+      - id: TS-env-atomic-write
+        description: "Simulated failure between tmp write and replace leaves the previous manifest intact"
+        fixture_refs: [foundry_home]
+      - id: TS-env-corrupt-quarantine
+        description: "Corrupt capabilities.json is quarantined and read_manifest returns the safe default"
+        fixture_refs: [foundry_home]
+
+  - id: foundry-capabilities-tool
+    purpose: "Read-only MCP tool (readOnlyHint: true) — returns manifest hint + per-session live probes + live-recomputed recommended_routing + refresh command"
+    owner_wp: WP-2
+    source_paths:
+      - "foundry-server/foundry_server.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/foundry-capabilities-tool/"
+    inputs:
+      - name: capabilities_params
+        kind: opaque
+        opaque_reason: "tools/call params envelope for foundry_capabilities (no required params in v1; reserved for future filters)"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-capabilities-tool/capabilities_params/"
+    outputs:
+      - name: capabilities_report
+        kind: opaque
+        opaque_reason: "Result envelope: manifest_hint + live_probes + recommended_routing + refresh_command + routing_schema + perspective_policy (rev 4 sibling); consumed by personas as routing advice, never as authority"
+        opaque_fixture_source: "foundry-server/tests/fixtures/foundry-capabilities-tool/capabilities_report/"
+    dependencies:
+      - "foundry-env-scanner"
+    callers:
+      - foundry-server
+    callees:
+      - foundry-env-scanner
+      - model-roster
+    integration_points:
+      - "Declared in TOOL_SCHEMAS with readOnlyHint: true (R3); NEVER writes the manifest (refresh lives in installer flag + refresh-capabilities-script)"
+      - "rev 4: adds a perspective_policy sibling key (model-roster.resolve_perspectives over live probes + roster); the recommended_routing contract is FROZEN / byte-identical (no new MCP tool added)"
+      - "recommended_routing recomputed from LIVE per-session probes (handles installed-but-logged-out CLIs; honours pa.agent.md anti-cache rule)"
+      - "Returns DEFAULT_SAFE_MANIFEST with status: scanning while first-start daemon scan is in flight"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "tools/list shows foundry_capabilities with readOnlyHint: true; total schemas 17 incl. hidden bridge (R4: <=25)"
+      - "Manifest missing -> safe-default response, no error"
+      - "Response shape stable: manifest_hint, live_probes, recommended_routing, refresh_command, routing_schema"
+    test_scenarios:
+      - id: TS-cap-readonly-hint
+        description: "tools/list entry carries readOnlyHint: true and the server stays within the R4 budget"
+        fixture_refs: [capabilities_params]
+      - id: TS-cap-safe-default
+        description: "Call with no manifest present returns tier 0 + status scanning, never an error envelope"
+        fixture_refs: [capabilities_params]
+
+  - id: refresh-capabilities-script
+    purpose: "Standalone manual-refresh entry point — re-probes, atomically rewrites capabilities.json, prints old->new tier delta"
+    owner_wp: WP-3
+    source_paths:
+      - "foundry-server/refresh_capabilities.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/refresh-capabilities-script/"
+    inputs:
+      - name: refresh_args
+        kind: opaque
+        opaque_reason: "CLI argv (optional --foundry-home override); the explicit user-initiated refresh affordance per the first-run-only decision"
+        opaque_fixture_source: "foundry-server/tests/fixtures/refresh-capabilities-script/refresh_args/"
+    outputs:
+      - name: tier_delta_report
+        kind: opaque
+        opaque_reason: "Stdout report: previous tier, new tier, per-binary availability changes; free-form text"
+        opaque_fixture_source: "foundry-server/tests/fixtures/refresh-capabilities-script/tier_delta_report/"
+    dependencies:
+      - "foundry-env-scanner"
+    callers: []
+    callees:
+      - foundry-env-scanner
+    integration_points:
+      - "Deployed beside foundry_server.py by the installer; runnable as python3 ~/.vs-code-foundry/server/refresh_capabilities.py"
+      - "Personas surface/run it via their existing execute/runInTerminal tool — no extra MCP tool (R4 economy + readOnlyHint honesty)"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Synchronous run completes in <5s typical; atomic rewrite via foundry-env-scanner"
+      - "Prints a tier delta even when nothing changed (old == new)"
+    test_scenarios:
+      - id: TS-refresh-delta
+        description: "Running the script against a fixture home rewrites the manifest and prints the tier delta"
+        fixture_refs: [refresh_args]
+
+  - id: persona-challenger
+    purpose: "Tier-0 worker persona — adversarial challenge lane on a GPT-family Copilot-catalog model; subagent-only (user-invocable: false)"
+    owner_wp: WP-5
+    source_paths:
+      - "agents/challenger.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-challenger/"
+    inputs:
+      - name: challenge_brief
+        kind: opaque
+        opaque_reason: "Self-contained task prompt passed via runSubagent (subagents inherit no parent history); free-form markdown"
+        opaque_fixture_source: "tests/fixtures/persona-challenger/challenge_brief/"
+    outputs:
+      - name: challenge_verdict
+        kind: opaque
+        opaque_reason: "Markdown verdict (issues by severity, ranking, verdict label); returned as the subagent's final result"
+        opaque_fixture_source: "tests/fixtures/persona-challenger/challenge_verdict/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "VS Code runSubagent mechanism (Stable core)"
+    callers:
+      - persona-foundry
+      - persona-forge
+      - persona-bob
+      - persona-alf
+    callees: []
+    integration_points:
+      - "user-invocable: false — hidden from the @ dropdown, reachable only as a subagent"
+      - "model: ['GPT-5.5 (copilot)', 'GPT-5 mini (copilot)'] — array fallback chain, (copilot) catalog form (O1 validated by manual smoke M1)"
+      - "Invoked via plain runSubagent; agents: allowlist reservation is optional optimization only (Experimental feature independence, E9)"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Frontmatter parses; user-invocable: false; non-empty (copilot)-qualified model array (tripwire #4/#5)"
+      - "Body instructs: lanes labeled requested_model, not guaranteed (cost-tier ceiling, E8)"
+    test_scenarios:
+      - id: TS-challenger-frontmatter
+        description: "Static tripwire: frontmatter declares subagent-only visibility and a (copilot)-qualified model array"
+        fixture_refs: [challenge_brief]
+
+  - id: persona-analyst
+    purpose: "Tier-0 worker persona — research/analysis lane on a Gemini-family Copilot-catalog model; subagent-only (user-invocable: false)"
+    owner_wp: WP-5
+    source_paths:
+      - "agents/analyst.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-analyst/"
+    inputs:
+      - name: analysis_brief
+        kind: opaque
+        opaque_reason: "Self-contained task prompt passed via runSubagent (subagents inherit no parent history); free-form markdown"
+        opaque_fixture_source: "tests/fixtures/persona-analyst/analysis_brief/"
+    outputs:
+      - name: analysis_report
+        kind: opaque
+        opaque_reason: "Markdown analysis (trade-offs, precedents, research grounding); returned as the subagent's final result"
+        opaque_fixture_source: "tests/fixtures/persona-analyst/analysis_report/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "VS Code runSubagent mechanism (Stable core)"
+    callers:
+      - persona-foundry
+      - persona-forge
+      - persona-bob
+      - persona-alf
+    callees: []
+    integration_points:
+      - "user-invocable: false — hidden from the @ dropdown, reachable only as a subagent"
+      - "model: ['Gemini 3.5 Flash (copilot)', 'Gemini 3 Pro (copilot)'] — array fallback chain, (copilot) catalog form (O1 validated by manual smoke M1)"
+      - "Invoked via plain runSubagent; agents: allowlist reservation is optional optimization only (Experimental feature independence, E9)"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Frontmatter parses; user-invocable: false; non-empty (copilot)-qualified model array (tripwire #4/#5)"
+      - "Body instructs: lanes labeled requested_model, not guaranteed (cost-tier ceiling, E8)"
+    test_scenarios:
+      - id: TS-analyst-frontmatter
+        description: "Static tripwire: frontmatter declares subagent-only visibility and a (copilot)-qualified model array"
+        fixture_refs: [analysis_brief]
+
+  # --- rev 4 (v0.5 dynamic perspective dispatch) ---
+
+  - id: model-roster
+    purpose: "Stdlib roster + perspective-plan resolver: deep-merge default roster, complexity -> (stance, model, angle) tuples, deterministic truncation under caps"
+    owner_wp: WP-1
+    source_paths:
+      - "foundry-server/roster.py"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "foundry-server/tests/fixtures/model-roster/"
+    inputs:
+      - name: roster_config
+        kind: opaque
+        opaque_reason: "model_roster block from config.json (lead_default, vendors, stances, fanout_policy, caps); deep-merged over DEFAULT_ROSTER; model-name + policy data only, never secrets (R14)"
+        opaque_fixture_source: "foundry-server/tests/fixtures/model-roster/roster_config/"
+      - name: complexity
+        kind: opaque
+        opaque_reason: "Task complexity tier label (trivial|simple|medium|complex) self-classified by the calling coordinator; drives fan-out width"
+        opaque_fixture_source: "foundry-server/tests/fixtures/model-roster/complexity/"
+      - name: live_probes
+        kind: opaque
+        opaque_reason: "Per-session binary availability map from foundry-env-scanner; selects Tier-2 verified vs Tier-0 in-session resolution"
+        opaque_fixture_source: "foundry-server/tests/fixtures/model-roster/live_probes/"
+    outputs:
+      - name: perspective_plan
+        kind: opaque
+        opaque_reason: "List of (stance, model, angle, independent) tuples + caps + diversity facts (requested/resolved/angle); POLICY_SCHEMA_VERSION-tagged; consumed as dispatch advice"
+        opaque_fixture_source: "foundry-server/tests/fixtures/model-roster/perspective_plan/"
+    dependencies:
+      - "foundry-env-scanner (live_probes source)"
+    callers:
+      - foundry-capabilities-tool
+      - installer-foundry
+    callees: []
+    integration_points:
+      - "DEFAULT_ROSTER baked safe default (mirrors DEFAULT_SAFE_MANIFEST); read_roster deep-merges user config.json model_roster over it; corrupt/missing -> default, never raises"
+      - "resolve_perspectives expands a stance's vendors:[...] into one tuple per vendor (challenger across all 3) then truncates to max_parallel deterministically"
+      - "lead-self perspective flagged independent: false (never counted as cross-model corroboration); R14: no secrets/auth/presence data"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "resolve_perspectives complexity matrix: trivial->0, simple->1, medium->2, complex->4 (post-truncation); deterministic order"
+      - "read_roster: user leaf wins, unknown keys preserved, corrupt -> DEFAULT_ROSTER, no raise; no key matches key|token|secret|auth"
+      - "All roster model strings are R9 display-name shape"
+    test_scenarios:
+      - id: TS-roster-complexity-matrix
+        description: "resolve_perspectives returns the documented tuple count per complexity with deterministic truncation and lead-self independent:false"
+        fixture_refs: [roster_config, complexity, live_probes]
+      - id: TS-roster-deepmerge-safe
+        description: "read_roster deep-merges a partial user roster over DEFAULT_ROSTER; corrupt/missing falls back to default without raising"
+        fixture_refs: [roster_config]
+
+  - id: persona-proposer
+    purpose: "Tier-0 worker persona — find-options stance lane (model-agnostic, cross-vendor fallback); subagent-only (user-invocable: false)"
+    owner_wp: WP-3
+    source_paths:
+      - "agents/proposer.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-proposer/"
+    inputs:
+      - name: proposer_brief
+        kind: opaque
+        opaque_reason: "Self-contained task prompt via runSubagent (no parent history); free-form markdown asking for distinct options"
+        opaque_fixture_source: "tests/fixtures/persona-proposer/proposer_brief/"
+    outputs:
+      - name: option_set
+        kind: opaque
+        opaque_reason: "Markdown set of 2-4 distinct options, each with a one-line thesis + cheapest test; subagent final result"
+        opaque_fixture_source: "tests/fixtures/persona-proposer/option_set/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "VS Code runSubagent mechanism (Stable core)"
+    callers:
+      - persona-foundry
+      - persona-forge
+      - persona-bob
+      - persona-alf
+    callees: []
+    integration_points:
+      - "user-invocable: false — hidden from the @ dropdown, reachable only as a subagent"
+      - "model: cross-vendor fallback array spanning >=2 vendors (NOT vendor-locked); the explicit runSubagent model param chooses the actual model per FLOW-008"
+      - "Body carries the served_by= trailer probe and the requested-model honesty caveat (E8)"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Frontmatter parses; user-invocable: false; model array spans >=2 vendors (tripwire: not vendor-locked)"
+      - "Body instructs served_by= trailer + returns 2-4 distinct options"
+    test_scenarios:
+      - id: TS-proposer-frontmatter
+        description: "Static tripwire: subagent-only visibility, cross-vendor (>=2) model array, served_by trailer present"
+        fixture_refs: [proposer_brief]
+
+  - id: persona-steelman
+    purpose: "Tier-0 worker persona — defend-the-leading-option stance lane (model-agnostic, cross-vendor fallback); subagent-only (user-invocable: false)"
+    owner_wp: WP-3
+    source_paths:
+      - "agents/steelman.agent.md"
+    test_paths:
+      unit: "foundry-server/tests/test_foundry_server.py"
+      integration: "foundry-server/tests/test_foundry_server.py"
+      flow: "foundry-server/tests/"
+    fixtures_path: "tests/fixtures/persona-steelman/"
+    inputs:
+      - name: steelman_brief
+        kind: opaque
+        opaque_reason: "Self-contained task prompt via runSubagent (no parent history); free-form markdown asking to defend the leading option"
+        opaque_fixture_source: "tests/fixtures/persona-steelman/steelman_brief/"
+    outputs:
+      - name: defense_report
+        kind: opaque
+        opaque_reason: "Markdown strongest-case defense + 2 conditions under which the option still fails; subagent final result"
+        opaque_fixture_source: "tests/fixtures/persona-steelman/defense_report/"
+    dependencies:
+      - "VS Code Copilot Chat custom-agent loader"
+      - "VS Code runSubagent mechanism (Stable core)"
+    callers:
+      - persona-foundry
+      - persona-forge
+      - persona-bob
+      - persona-alf
+    callees: []
+    integration_points:
+      - "user-invocable: false — hidden from the @ dropdown, reachable only as a subagent"
+      - "model: cross-vendor fallback array spanning >=2 vendors (NOT vendor-locked); explicit runSubagent model param chooses the model per FLOW-008"
+      - "Body carries the served_by= trailer probe; a lead-self steelman is flagged independent: false by the coordinator"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Frontmatter parses; user-invocable: false; model array spans >=2 vendors (tripwire: not vendor-locked)"
+      - "Body instructs served_by= trailer + returns defense + 2 failure conditions"
+    test_scenarios:
+      - id: TS-steelman-frontmatter
+        description: "Static tripwire: subagent-only visibility, cross-vendor (>=2) model array, served_by trailer present"
+        fixture_refs: [steelman_brief]
+
+# Consumer-driven flows (8)
+flows:
+  - id: FLOW-001
+    name: "Canonical 4-persona cascade: @foundry → @forge → @bob → @alf"
+    path:
+      - persona-foundry
+      - persona-forge
+      - persona-bob
+      - persona-alf
+    entry_input:
+      component: persona-foundry
+      input: user_task
+      fixture_ref: persona-foundry/user_task/01.json
+    terminal_output:
+      component: persona-alf
+      output: review_verdict
+    expected_outcome: "User task routed by @foundry to @forge (design), then @bob (execute), then @alf (review); reviewed commits ready to merge"
+    priority: critical
+
+  - id: FLOW-002
+    name: "Cross-workspace prompt routing via @kit outbox/inbox"
+    path:
+      - persona-kit
+      - personal-os-server
+      - personal-os-tools
+    entry_input:
+      component: persona-kit
+      input: kit_request
+      fixture_ref: persona-kit/kit_request/queue_prompt_01.json
+    terminal_output:
+      component: personal-os-tools
+      output: outbox_prompt
+    expected_outcome: "@kit invokes kit_queue_prompt; personal-os-tools writes a prompt file to the target workspace's inbox/ directory"
+    priority: critical
+
+  - id: FLOW-003
+    name: "Cross-workspace health dashboard: @kit reads foundry tasks.db RO"
+    path:
+      - persona-kit
+      - personal-os-server
+      - personal-os-brief
+      - personal-os-state
+    entry_input:
+      component: persona-kit
+      input: kit_request
+      fixture_ref: persona-kit/kit_request/health_01.json
+    terminal_output:
+      component: personal-os-brief
+      output: daily_brief
+    expected_outcome: "@kit invokes kit_health; personal-os-brief composes a brief that includes foundry tasks.db RO + persona-zoo enumeration"
+    priority: critical
+
+  - id: FLOW-004
+    name: "Installer end-to-end: install-foundry.py --with-personal-os → verifier passes"
+    path:
+      - installer-foundry
+      - foundry-server
+      - personal-os-server
+      - workspace-verifier
+    entry_input:
+      component: installer-foundry
+      input: install_args
+      fixture_ref: installer-foundry/install_args/with_personal_os_01.json
+    terminal_output:
+      component: workspace-verifier
+      output: verifier_report
+    expected_outcome: "Installer writes both server payloads + mcp.json with both entries; verifier passes all 13 G-checks"
+    priority: critical
+
+  - id: FLOW-005
+    name: "@bob WP execution invokes foundry_skill_invoke via foundry-server"
+    path:
+      - persona-bob
+      - foundry-server
+      - foundry-skill-registry
+      - foundry-job-manager
+    entry_input:
+      component: persona-bob
+      input: execution_brief
+      fixture_ref: persona-bob/execution_brief/skill_invoke_01.json
+    terminal_output:
+      component: foundry-job-manager
+      output: job_status
+    expected_outcome: "@bob calls foundry_skill_invoke; foundry-server resolves the skill via foundry-skill-registry; foundry-job-manager tracks the long-running invocation and streams progress"
+    priority: standard
+
+  - id: FLOW-006
+    name: "Tier-0 design challenge: @forge falls to the capability floor and fans out to native workers"
+    path:
+      - persona-forge
+      - persona-challenger
+    entry_input:
+      component: persona-forge
+      input: design_brief
+      fixture_ref: persona-forge/design_brief/tier0_01.json
+    terminal_output:
+      component: persona-challenger
+      output: challenge_verdict
+    expected_outcome: "On a no-CLI host, @forge's capability routing detects Tier 0 (via foundry_capabilities or tool-unreachable fallback) and runs the challenge lane through a runSubagent persona-challenger on a different (copilot) model; verdict returns to forge's synthesis with a requested-model label"
+    priority: critical
+
+  - id: FLOW-007
+    name: "First-run capability scan: installer probes environment and writes the manifest"
+    path:
+      - installer-foundry
+      - foundry-env-scanner
+    entry_input:
+      component: installer-foundry
+      input: install_args
+      fixture_ref: installer-foundry/install_args/fresh_tier0_01.json
+    terminal_output:
+      component: foundry-env-scanner
+      output: capabilities_manifest
+    expected_outcome: "Fresh install on a no-CLI machine writes a schema-v1 capabilities.json with tier 0 and prints the positive Tier-0 banner; verifier G-check #13 passes"
+    priority: critical
+
+  - id: FLOW-008
+    name: "Dynamic perspective dispatch: @forge sizes a (stance x model x angle) plan and fans out"
+    path:
+      - persona-forge
+      - foundry-capabilities-tool
+      - model-roster
+      - persona-challenger
+    entry_input:
+      component: persona-forge
+      input: design_brief
+      fixture_ref: persona-forge/design_brief/dispatch_01.json
+    terminal_output:
+      component: persona-challenger
+      output: challenge_verdict
+    expected_outcome: "@forge self-classifies complexity, reads foundry_capabilities.perspective_policy (model-roster resolves the (stance,model,angle) tuples from live probes + roster), dispatches each tuple via runSubagent with an explicit model, and synthesizes with tier-qualified diversity facts (Tier-0 resolved:unknown -> capped confidence, no cross-model corroboration claim)"
+    priority: critical
+
+flow_budget:
+  max_flows: 20
+  max_components_per_flow: 10

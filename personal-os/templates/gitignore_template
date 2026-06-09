@@ -1,0 +1,17 @@
+# Project-local
+.vscode/.tmp/
+*.tmp
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+dist/
+
+# OS
+.DS_Store
+Thumbs.db

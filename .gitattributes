@@ -1,0 +1,17 @@
+# Default: let git normalize text files
+* text=auto
+
+# Windows script files — CRLF line endings required
+*.cmd  text eol=crlf
+*.bat  text eol=crlf
+*.ps1  text eol=crlf
+
+# POSIX script files — LF line endings required
+*.sh   text eol=lf
+
+# Source code — LF
+*.py   text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml  text eol=lf

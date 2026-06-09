@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Foundry runtime / install artifacts (should never be committed in source repo)
+.vs-code-foundry/
+.foundry-backup/
+
+# Editor
+*.swp
+*.swo
+.vscode/settings.json
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Foundry-specific local data
+tasks.db
+actions.jsonl
+config.json
+
+# Forge / Bob working state — session.key is a SECRET (0600); never commit
+.forge/session.key
+.forge/*.key
+
+# Personal-os subsystem runtime / install artifacts (2026-05-18 merge from vs-code-personal-os)
+.vs-code-personal-os/
+.personal-os-backup/
+kit.db
+events.jsonl
+secrets.json
+inbox/
+outbox/
+cache/
+state/last-session.json
+state/scratchpad/
+morning-brief.md
+personas-registry.json
+workspaces.json
+
+# Bob's per-run ledger working state (transient; signed contract maps under progress/ are durable)
+.ledger/
+
+# Bob serial-batch resume scratch + gate telemetry (transient; not source)
+.bob-checkpoint.md
+.process-observations/
+progress/.classify/
+
+# Local knowledge wiki — has its own embedded git repo; do not nest
+.wiki/

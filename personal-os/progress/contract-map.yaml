@@ -1,0 +1,937 @@
+schema_version: "1.0.0"
+revision: 1
+design_doc: "docs/kit-functional-spec.md"
+generated_at: "2026-05-12T23:25:46Z"
+generated_by: "component-contract-mapping@1.0.0"
+
+# KIT v0.1 contract map.
+#
+# Most KIT data shapes (markdown bodies, task titles, file paths, slugs) do not
+# map to the v1 18-type registry (PII / financial / web focus). Those inputs
+# use kind: opaque with explicit reason + fixture_source per V13. Domain types
+# that DO map (iso_8601_datetime) use registry values.
+
+types: {}
+
+components:
+
+  - id: personal-os-server
+    purpose: "JSON-RPC 2.0 over stdio MCP server core; dispatches to tool components; handles initialize handshake and lifecycle"
+    owner_wp: WP-01
+    source_paths:
+      - "personal-os-server/personal_os_server.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/personal-os-server/"
+    inputs:
+      - name: jsonrpc_request
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 request envelope arrives on stdin as a JSON object with method+params+id; the shape is the MCP protocol contract, not a domain type"
+        opaque_fixture_source: "tests/fixtures/personal-os-server/jsonrpc_request/"
+    outputs:
+      - name: jsonrpc_response
+        kind: opaque
+        opaque_reason: "JSON-RPC 2.0 response envelope written to stdout; shape is the MCP protocol contract"
+        opaque_fixture_source: "tests/fixtures/personal-os-server/jsonrpc_response/"
+    dependencies:
+      - "stdlib: sys, json, threading, sqlite3, pathlib, datetime, logging"
+    callers:
+      - smoke-runner
+    callees:
+      - tool-tasks
+      - tool-status
+      - tool-bootstrap
+      - tool-outbox
+      - tool-inbox
+      - tool-prefs
+      - tool-registry
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP stdio JSON-RPC 2.0; protocolVersion 2025-11-25"
+      - "VS Code Copilot Chat as the client"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Initialize handshake completes; advertises 14 tools"
+      - "Every tool call routes to the correct component module"
+      - "Server shuts down cleanly on stdin EOF"
+      - "Unknown method returns proper JSON-RPC -32601 (method not found)"
+    test_scenarios:
+      - id: TS-01-initialize
+        description: "Initialize handshake returns tools list with 14 tools and capabilities"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-01-dispatch
+        description: "tools/call routes to the named tool component and returns its result envelope"
+        fixture_refs: [jsonrpc_request]
+      - id: TS-01-shutdown
+        description: "stdin EOF triggers clean shutdown and flushes events.jsonl"
+        fixture_refs: [jsonrpc_request]
+
+  - id: kit-db
+    purpose: "SQLite WAL-mode database for tasks, sessions, delegations, personas; threading.Lock-protected single-writer access"
+    owner_wp: WP-02
+    source_paths:
+      - "personal-os-server/db.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/kit-db/"
+    inputs:
+      - name: db_path
+        kind: opaque
+        opaque_reason: "Absolute filesystem path to kit.db; opens with WAL + busy_timeout=5000 + PRAGMA user_version"
+        opaque_fixture_source: "tests/fixtures/kit-db/db_path/"
+      - name: task_record
+        kind: opaque
+        opaque_reason: "Task row payload (title, status, priority, due_at, source, notes); free-form domain data"
+        opaque_fixture_source: "tests/fixtures/kit-db/task_record/"
+    outputs:
+      - name: task_id
+        semantic_type: technical
+        technical: id
+      - name: row_set
+        kind: opaque
+        opaque_reason: "List of dict rows fetched from tasks/sessions/delegations/personas tables"
+        opaque_fixture_source: "tests/fixtures/kit-db/row_set/"
+    dependencies:
+      - "stdlib: sqlite3, threading, pathlib"
+    callers:
+      - tool-tasks
+      - tool-status
+      - tool-outbox
+      - tool-inbox
+      - tool-registry
+      - tool-bootstrap
+      - session-state
+    callees: []
+    integration_points:
+      - "SQLite WAL mode; PRAGMA user_version=1 for schema migrations"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Fresh DB creates 4 tables (tasks, sessions, delegations, personas) plus indexes on tasks"
+      - "WAL + busy_timeout=5000 + foreign_keys=ON set on every connection"
+      - "All writes go through the process-wide threading.Lock"
+      - "PRAGMA user_version returns 1; future migrations bump it"
+    test_scenarios:
+      - id: TS-02-schema
+        description: "First open of a fresh DB path creates all tables and indexes"
+        fixture_refs: [db_path]
+      - id: TS-02-write-lock
+        description: "Concurrent writes from multiple threads serialize cleanly via the lock"
+        fixture_refs: [db_path, task_record]
+      - id: TS-02-pragma
+        description: "PRAGMA reports journal_mode=wal, busy_timeout=5000, user_version=1"
+        fixture_refs: [db_path]
+
+  - id: events-log
+    purpose: "Append-only events.jsonl writer; one closed-set action per line for replay and audit"
+    owner_wp: WP-03
+    source_paths:
+      - "personal-os-server/events.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/events-log/"
+    inputs:
+      - name: event_record
+        kind: opaque
+        opaque_reason: "JSON-serializable event payload: ts, session_id, actor, action, args, result; action enum from spec §events.jsonl vocabulary"
+        opaque_fixture_source: "tests/fixtures/events-log/event_record/"
+    outputs:
+      - name: event_id
+        semantic_type: technical
+        technical: event_id
+    dependencies:
+      - "stdlib: json, pathlib, datetime"
+    callers:
+      - tool-tasks
+      - tool-status
+      - tool-outbox
+      - tool-inbox
+      - tool-prefs
+      - tool-registry
+      - tool-bootstrap
+      - personal-os-server
+      - session-state
+    callees: []
+    integration_points: []
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Each call appends exactly one valid JSON object per line"
+      - "Writes are durable (flush+fsync on close of write handle for each batch)"
+      - "Unknown action values are rejected before write"
+      - "Truncated last line on crash is tolerated by readers"
+    test_scenarios:
+      - id: TS-03-append
+        description: "Appending N events produces N parseable lines"
+        fixture_refs: [event_record]
+      - id: TS-03-bad-action
+        description: "Unknown action enum rejected with a structured error; no line written"
+        fixture_refs: [event_record]
+
+  - id: session-state
+    purpose: "Atomic last-session.json checkpoint writer + per-session scratchpad helpers"
+    owner_wp: WP-03
+    source_paths:
+      - "personal-os-server/state.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/session-state/"
+    inputs:
+      - name: session_id
+        semantic_type: technical
+        technical: id
+      - name: checkpoint_record
+        kind: opaque
+        opaque_reason: "Snapshot of session state: session_id, started_at, last_action_at, last_action, current_focus, recent_events, scratchpad_path"
+        opaque_fixture_source: "tests/fixtures/session-state/checkpoint_record/"
+      - name: scratchpad_text
+        kind: opaque
+        opaque_reason: "Free-form markdown text appended to per-session scratchpad"
+        opaque_fixture_source: "tests/fixtures/session-state/scratchpad_text/"
+    outputs:
+      - name: checkpoint_path
+        kind: opaque
+        opaque_reason: "Filesystem path to the written last-session.json"
+        opaque_fixture_source: "tests/fixtures/session-state/checkpoint_path/"
+      - name: resume_summary
+        kind: opaque
+        opaque_reason: "Human-readable summary of the prior session for the morning brief"
+        opaque_fixture_source: "tests/fixtures/session-state/resume_summary/"
+    dependencies:
+      - "stdlib: json, os, tempfile, pathlib"
+    callers:
+      - tool-tasks
+      - tool-status
+      - tool-outbox
+      - tool-inbox
+      - tool-prefs
+      - tool-registry
+      - tool-bootstrap
+      - personal-os-server
+    callees:
+      - kit-db
+      - events-log
+    integration_points: []
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Atomic write via tempfile + os.replace ensures partial writes are impossible"
+      - "Scratchpad appends are line-buffered to survive partial writes"
+      - "Resume summary reflects last_action_at; section omitted if recent (< N seconds)"
+    test_scenarios:
+      - id: TS-04-atomic
+        description: "Crash between tempfile and rename leaves the previous checkpoint intact"
+        fixture_refs: [checkpoint_record]
+      - id: TS-04-resume
+        description: "Reading checkpoint produces a resume_summary that names the last action"
+        fixture_refs: [session_id, checkpoint_record]
+      - id: TS-04-scratchpad
+        description: "Appending text to a scratchpad produces a markdown file at the declared path"
+        fixture_refs: [session_id, scratchpad_text]
+
+  - id: morning-brief
+    purpose: "Renders morning-brief.md from current state (tasks, foundry status, inboxes, outboxes, preferences) and writes it atomically to the workspace root"
+    owner_wp: WP-04
+    source_paths:
+      - "personal-os-server/brief.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/morning-brief/"
+    inputs:
+      - name: workspace_root
+        kind: opaque
+        opaque_reason: "Absolute filesystem path where morning-brief.md is written"
+        opaque_fixture_source: "tests/fixtures/morning-brief/workspace_root/"
+      - name: render_context
+        kind: opaque
+        opaque_reason: "Composed view: today's tasks, overdue, workspaces-in-flight, escalations, outbox-pending, KIT-noticed (explicit prefs since v0.1)"
+        opaque_fixture_source: "tests/fixtures/morning-brief/render_context/"
+    outputs:
+      - name: brief_path
+        kind: opaque
+        opaque_reason: "Absolute path to the written morning-brief.md"
+        opaque_fixture_source: "tests/fixtures/morning-brief/brief_path/"
+      - name: brief_markdown
+        kind: opaque
+        opaque_reason: "The rendered markdown string (also returned for inline @kit emit)"
+        opaque_fixture_source: "tests/fixtures/morning-brief/brief_markdown/"
+    dependencies:
+      - "stdlib: pathlib, datetime, textwrap"
+    callers:
+      - tool-status
+    callees: []
+    integration_points:
+      - "Writes to workspace_root/morning-brief.md"
+      - "Pure renderer — receives a pre-loaded render_context from tool-status (which does the kit-db/session-state reads); morning-brief does no I/O beyond writing the brief file"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "Renders all required sections (focus, today, overdue, workspaces, needs-you, KIT-noticed)"
+      - "Resuming-from section emitted only when last_action_at is within N hours"
+      - "Atomic write via tempfile + os.replace"
+      - "Inline-emit version (string return) identical to file contents"
+    test_scenarios:
+      - id: TS-05-empty
+        description: "Empty state renders a valid brief with all section headers"
+        fixture_refs: [workspace_root, render_context]
+      - id: TS-05-resume
+        description: "Recent last_action_at triggers Resuming-from section"
+        fixture_refs: [workspace_root, render_context]
+      - id: TS-05-parity
+        description: "File content equals returned markdown string"
+        fixture_refs: [workspace_root, render_context]
+
+  - id: tool-tasks
+    purpose: "kit_task_create / kit_task_update / kit_task_list MCP tools"
+    owner_wp: WP-05
+    source_paths:
+      - "personal-os-server/tools/tasks.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-tasks/"
+    inputs:
+      - name: task_create_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_task_create: title, workspace_id, priority, due_at, source, notes"
+        opaque_fixture_source: "tests/fixtures/tool-tasks/task_create_args/"
+      - name: task_update_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_task_update: task_id, status, title, priority, due_at, notes"
+        opaque_fixture_source: "tests/fixtures/tool-tasks/task_update_args/"
+      - name: task_list_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_task_list: filter by status, workspace_id, due_before"
+        opaque_fixture_source: "tests/fixtures/tool-tasks/task_list_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope (success boolean + payload)"
+        opaque_fixture_source: "tests/fixtures/tool-tasks/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - kit-db
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (3 of 14)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "kit_task_create returns a positive integer task_id"
+      - "kit_task_update changes only the declared fields; updated_at is set"
+      - "kit_task_list filter conjunction works (status AND workspace_id AND due_before)"
+      - "Status enum is enforced; invalid status rejected with structured error"
+    test_scenarios:
+      - id: TS-06-create
+        description: "Creating a task returns a positive integer id and persists all fields"
+        fixture_refs: [task_create_args]
+      - id: TS-06-update
+        description: "Updating a non-existent task returns structured not-found error"
+        fixture_refs: [task_update_args]
+      - id: TS-06-list-filter
+        description: "Filter combinations return correct subsets"
+        fixture_refs: [task_list_args]
+
+  - id: tool-status
+    purpose: "kit_status / kit_refresh / kit_health MCP tools — dashboard composition and pre-flight checks"
+    owner_wp: WP-06
+    source_paths:
+      - "personal-os-server/tools/status.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-status/"
+    inputs:
+      - name: status_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_status / kit_refresh / kit_health; mostly empty objects"
+        opaque_fixture_source: "tests/fixtures/tool-status/status_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope with rendered markdown for status; health JSON for kit_health"
+        opaque_fixture_source: "tests/fixtures/tool-status/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - kit-db
+      - events-log
+      - session-state
+      - morning-brief
+    integration_points:
+      - "MCP tool surface (3 of 14)"
+      - "Reads foundry tasks.db (sqlite3 mode=ro) when foundry-server is detected"
+      - "Reads ~/.vs-code-foundry/status/<id>.json files"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "kit_status returns the same markdown that morning-brief writes to disk"
+      - "kit_refresh rewrites morning-brief.md and returns a change summary"
+      - "kit_health reports presence/absence of foundry, wiki, db, paths"
+      - "Foundry RO reads handled gracefully when foundry not installed"
+    test_scenarios:
+      - id: TS-07-status
+        description: "kit_status renders without throwing when no tasks exist"
+        fixture_refs: [status_args]
+      - id: TS-07-health-standalone
+        description: "kit_health correctly reports foundry: absent when ~/.vs-code-foundry missing"
+        fixture_refs: [status_args]
+      - id: TS-07-refresh
+        description: "kit_refresh writes morning-brief.md atomically and returns a diff summary"
+        fixture_refs: [status_args]
+
+  - id: tool-bootstrap
+    purpose: "kit_scaffold_project MCP tool — generates a new workspace bundle (PROJECT/HANDOVER/tasks/AGENTS .md) from a brief and opens VS Code there"
+    owner_wp: WP-07
+    source_paths:
+      - "personal-os-server/tools/bootstrap.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-bootstrap/"
+    inputs:
+      - name: scaffold_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_scaffold_project: brief text, target_dir, project_name, optional template overrides"
+        opaque_fixture_source: "tests/fixtures/tool-bootstrap/scaffold_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope reporting files written and VS Code launch status"
+        opaque_fixture_source: "tests/fixtures/tool-bootstrap/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - workspace-templates
+      - kit-db
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (1 of 14)"
+      - "Subprocess: code --new-window <target_dir> (best-effort; failure does not raise)"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "All 5+ bundle files written to target_dir (PROJECT, HANDOVER, tasks, AGENTS, README)"
+      - "Placeholders in templates are interpolated with brief-derived values"
+      - "Already-existing target_dir with files refuses overwrite unless --force"
+      - "VS Code launch failure is reported but does not roll back files"
+    test_scenarios:
+      - id: TS-08-scaffold
+        description: "Fresh target_dir gets all bundle files with interpolated placeholders"
+        fixture_refs: [scaffold_args]
+      - id: TS-08-no-overwrite
+        description: "Existing target_dir with content refuses without --force"
+        fixture_refs: [scaffold_args]
+
+  - id: tool-outbox
+    purpose: "kit_queue_prompt / kit_outbox_show MCP tools — write JSON envelope to outbox; list pending prompts across all target workspaces"
+    owner_wp: WP-08
+    source_paths:
+      - "personal-os-server/tools/outbox.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-outbox/"
+    inputs:
+      - name: queue_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_queue_prompt: target_workspace, target_persona, subject, body_md, priority, expires_after_h"
+        opaque_fixture_source: "tests/fixtures/tool-outbox/queue_args/"
+      - name: outbox_show_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_outbox_show: optional target_workspace filter"
+        opaque_fixture_source: "tests/fixtures/tool-outbox/outbox_show_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope: queue returns prompt_path; show returns list of pending envelopes"
+        opaque_fixture_source: "tests/fixtures/tool-outbox/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+      - tool-inbox
+    callees:
+      - kit-db
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (2 of 14)"
+      - "Writes ~/.vs-code-personal-os/outbox/<target-workspace>/<ISO-timestamp>-<seq>.json"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "queue_prompt produces a valid JSON envelope file with all required fields"
+      - "Sequence numbers monotonically increase within a single second"
+      - "outbox_show lists every JSON in outbox/ recursively, excluding consumed/"
+      - "Expired prompts (created_at + expires_after_h < now) are filtered out"
+    test_scenarios:
+      - id: TS-09-queue
+        description: "Queue writes a JSON envelope at the expected path"
+        fixture_refs: [queue_args]
+      - id: TS-09-show
+        description: "outbox_show enumerates pending envelopes correctly"
+        fixture_refs: [outbox_show_args]
+      - id: TS-09-expire
+        description: "Expired envelopes are not returned by outbox_show"
+        fixture_refs: [outbox_show_args]
+
+  - id: tool-inbox
+    purpose: "kit_inbox_list / kit_inbox_resolve MCP tools — read escalation JSON envelopes from inbox; write resolutions back via outbox"
+    owner_wp: WP-08
+    source_paths:
+      - "personal-os-server/tools/inbox.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-inbox/"
+    inputs:
+      - name: inbox_list_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_inbox_list: optional source_workspace filter"
+        opaque_fixture_source: "tests/fixtures/tool-inbox/inbox_list_args/"
+      - name: inbox_resolve_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_inbox_resolve: escalation_id, decision (yes|no|note), note text"
+        opaque_fixture_source: "tests/fixtures/tool-inbox/inbox_resolve_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope: list returns escalation entries; resolve returns resolution path"
+        opaque_fixture_source: "tests/fixtures/tool-inbox/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - tool-outbox
+      - kit-db
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (2 of 14)"
+      - "Reads ~/.vs-code-personal-os/inbox/<source-workspace>/<ISO-timestamp>-<seq>.json"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "inbox_list returns all unresolved escalations across source workspaces"
+      - "inbox_resolve moves the source file to resolved/ with a resolution note appended"
+      - "inbox_resolve writes a reply envelope to the target outbox so the source workspace sees the answer"
+    test_scenarios:
+      - id: TS-10-list
+        description: "inbox_list enumerates unresolved escalations across all source workspaces"
+        fixture_refs: [inbox_list_args]
+      - id: TS-10-resolve
+        description: "inbox_resolve archives the source and writes a reply outbox envelope"
+        fixture_refs: [inbox_resolve_args]
+
+  - id: tool-prefs
+    purpose: "kit_note_preference MCP tool — explicit-only personalization capture; writes to user-shared personalization wiki"
+    owner_wp: WP-09
+    source_paths:
+      - "personal-os-server/tools/prefs.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-prefs/"
+    inputs:
+      - name: pref_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_note_preference: category, value (markdown string), why (optional reason string)"
+        opaque_fixture_source: "tests/fixtures/tool-prefs/pref_args/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope: returns wiki page path that was updated"
+        opaque_fixture_source: "tests/fixtures/tool-prefs/tool_result/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (1 of 14)"
+      - "Appends to ~/wiki-local/personal/kit-profile.md and ~/wiki-local/personal/kit-changelog.md; creates the wiki on first write"
+      - "Registers the wiki in ~/.wiki-registry.yaml with role: shared if not already registered"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "First write creates wiki dir + WIKI.md + kit-profile.md + kit-changelog.md"
+      - "Subsequent writes append a changelog entry and update the named profile category"
+      - "Registers in ~/.wiki-registry.yaml exactly once; subsequent runs detect existing registration"
+      - "No passive observation in v0.1 — only explicit captures"
+    test_scenarios:
+      - id: TS-11-first-write
+        description: "First preference capture bootstraps the wiki dir and registers it"
+        fixture_refs: [pref_args]
+      - id: TS-11-append
+        description: "Subsequent capture appends to changelog and updates profile category"
+        fixture_refs: [pref_args]
+
+  - id: tool-registry
+    purpose: "kit_register_workspace / kit_resume MCP tools + persona-zoo enumeration guard (200ms cap, validated frontmatter, allowlisted filenames)"
+    owner_wp: WP-10
+    source_paths:
+      - "personal-os-server/tools/registry.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/tool-registry/"
+    inputs:
+      - name: register_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_register_workspace: path, id, tags"
+        opaque_fixture_source: "tests/fixtures/tool-registry/register_args/"
+      - name: resume_args
+        kind: opaque
+        opaque_reason: "MCP tool args for kit_resume; usually empty object"
+        opaque_fixture_source: "tests/fixtures/tool-registry/resume_args/"
+      - name: agent_files_dir
+        kind: opaque
+        opaque_reason: "Filesystem path to a personas directory to enumerate; can be foundry's or own"
+        opaque_fixture_source: "tests/fixtures/tool-registry/agent_files_dir/"
+    outputs:
+      - name: tool_result
+        kind: opaque
+        opaque_reason: "MCP tool result envelope"
+        opaque_fixture_source: "tests/fixtures/tool-registry/tool_result/"
+      - name: personas_registry
+        kind: opaque
+        opaque_reason: "Validated, time-capped persona inventory written to personas-registry.json"
+        opaque_fixture_source: "tests/fixtures/tool-registry/personas_registry/"
+    dependencies: []
+    callers:
+      - personal-os-server
+    callees:
+      - kit-db
+      - events-log
+      - session-state
+    integration_points:
+      - "MCP tool surface (2 of 14)"
+      - "Reads ~/.vs-code-personal-os/agents/ and ~/.vs-code-foundry/agents/ (silently if missing)"
+      - "Writes ~/.vs-code-personal-os/personas-registry.json"
+      - "Writes ~/.vs-code-personal-os/workspaces.json"
+    flow_entry_point: false
+    flow_terminal: false
+    success_criteria:
+      - "Enumeration completes in ≤ 200ms wall-clock; over-cap stops cleanly with warning"
+      - "Filename allowlist [a-z][a-z0-9_-]{0,30}.agent.md is enforced"
+      - "Frontmatter parse never eval()s; requires name + description + target fields"
+      - "Persona names with control characters or non-allowlist chars are rejected"
+      - "Missing foundry agents directory does not raise"
+      - "kit_register_workspace adds the entry to workspaces.json idempotently"
+      - "kit_resume returns a structured summary of last session"
+    test_scenarios:
+      - id: TS-12-enum-timecap
+        description: "Enumeration with > 200ms scan stops cleanly and writes a warning event"
+        fixture_refs: [agent_files_dir]
+      - id: TS-12-bad-filename
+        description: "Files with disallowed names are skipped and logged"
+        fixture_refs: [agent_files_dir]
+      - id: TS-12-bad-frontmatter
+        description: "Files missing name/description/target are skipped and logged"
+        fixture_refs: [agent_files_dir]
+      - id: TS-12-register
+        description: "Registering a workspace adds to workspaces.json; duplicate id is rejected"
+        fixture_refs: [register_args]
+      - id: TS-12-resume
+        description: "Resume returns a structured summary even when last-session.json is fresh"
+        fixture_refs: [resume_args]
+
+  - id: workspace-templates
+    purpose: "Workspace assets installed by the installer + read by kit_scaffold_project: .vscode/mcp.json (sys.executable absolute path), .vscode/tasks.json (folderOpen polish), .vscode/settings.json, .github/copilot-instructions.md, .github/agents/kit.agent.md, and project-init bundle templates"
+    owner_wp: WP-11
+    source_paths:
+      - "templates/.vscode/mcp.json"
+      - "templates/.vscode/tasks.json"
+      - "templates/.vscode/settings.json"
+      - "templates/.github/copilot-instructions.md"
+      - "templates/.github/agents/kit.agent.md"
+      - "templates/PROJECT_template.md"
+      - "templates/HANDOVER_template.md"
+      - "templates/tasks_template.md"
+      - "templates/AGENTS_template.md"
+      - "templates/README_template.md"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/workspace-templates/"
+    inputs:
+      - name: template_placeholders
+        kind: opaque
+        opaque_reason: "Dict of placeholder values for interpolation: project_name, brief, date, etc."
+        opaque_fixture_source: "tests/fixtures/workspace-templates/template_placeholders/"
+    outputs:
+      - name: rendered_files
+        kind: opaque
+        opaque_reason: "Set of files written to a target directory"
+        opaque_fixture_source: "tests/fixtures/workspace-templates/rendered_files/"
+    dependencies: []
+    callers:
+      - tool-bootstrap
+      - installer
+    callees: []
+    integration_points:
+      - "Read by tool-bootstrap for new-project scaffolding"
+      - "Read by installer for personal-os-workspace setup"
+    flow_entry_point: false
+    flow_terminal: true
+    success_criteria:
+      - "templates/.vscode/mcp.json uses {{PYTHON_EXECUTABLE}} placeholder (absolute path, per R5)"
+      - "templates/.vscode/tasks.json contains a runOn:folderOpen task (best-effort)"
+      - "templates/.github/agents/kit.agent.md is a verbatim copy of agents/kit.agent.md"
+      - "All templates round-trip through interpolation without unresolved placeholders"
+    test_scenarios:
+      - id: TS-13-interpolate
+        description: "Interpolation replaces every {{placeholder}} with the dict value"
+        fixture_refs: [template_placeholders]
+      - id: TS-13-mcp-json
+        description: "Rendered .vscode/mcp.json has absolute Python path, not 'python3' string (R5)"
+        fixture_refs: [template_placeholders]
+
+  - id: installer
+    purpose: "Cross-platform Python installer (install-personal-os.py) and verifier (verify-personal-os-setup.py). Creates ~/.vs-code-personal-os/, copies templates, sets up .vscode/mcp.json with absolute Python path."
+    owner_wp: WP-12
+    source_paths:
+      - "installer/install-personal-os.py"
+      - "installer/verify-personal-os-setup.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/installer/"
+    inputs:
+      - name: install_args
+        kind: opaque
+        opaque_reason: "CLI args: --prefix (state dir override), --workspace-dir, --yes (non-interactive), --skip-smoke"
+        opaque_fixture_source: "tests/fixtures/installer/install_args/"
+    outputs:
+      - name: install_report
+        kind: opaque
+        opaque_reason: "Report of files created, env vars set, smoke result"
+        opaque_fixture_source: "tests/fixtures/installer/install_report/"
+    dependencies: []
+    callers: []
+    callees:
+      - workspace-templates
+    integration_points:
+      - "Writes ~/.vs-code-personal-os/ tree (config.json, kit.db, state/, outbox/, inbox/)"
+      - "Writes ${WORKSPACE_DIR}/.vscode/mcp.json with sys.executable absolute path (R5)"
+      - "Writes ${WORKSPACE_DIR}/.github/copilot-instructions.md and agents/kit.agent.md"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Idempotent: re-running with same args is a no-op"
+      - ".vscode/mcp.json contains absolute Python path (validated by --skip-smoke check)"
+      - "verify-personal-os-setup.py exits 0 after a successful install"
+      - "Stdlib only; no pip step (R8)"
+    test_scenarios:
+      - id: TS-14-fresh-install
+        description: "Fresh install creates state dir + workspace + mcp.json with absolute Python path"
+        fixture_refs: [install_args]
+      - id: TS-14-idempotent
+        description: "Re-run does not duplicate config or alter existing files"
+        fixture_refs: [install_args]
+      - id: TS-14-verify
+        description: "verify-personal-os-setup.py exits 0 after install"
+        fixture_refs: [install_args]
+
+  - id: smoke-runner
+    purpose: "End-to-end smoke test: spawns personal-os-server as a subprocess, performs JSON-RPC initialize handshake, exercises each of the 14 tools at least once, asserts response shapes, shuts down cleanly"
+    owner_wp: WP-13
+    source_paths:
+      - "personal-os-server/smoke_runner.py"
+    test_paths:
+      unit: "personal-os-server/tests/test_personal_os_server.py"
+      integration: "personal-os-server/tests/test_personal_os_server.py"
+      flow: "personal-os-server/tests/"
+    fixtures_path: "personal-os-server/tests/fixtures/smoke-runner/"
+    inputs:
+      - name: smoke_args
+        kind: opaque
+        opaque_reason: "CLI args: --server-path, --state-dir, --timeout-s"
+        opaque_fixture_source: "tests/fixtures/smoke-runner/smoke_args/"
+    outputs:
+      - name: smoke_report
+        kind: opaque
+        opaque_reason: "Markdown report of tool exercises with PASS/FAIL"
+        opaque_fixture_source: "tests/fixtures/smoke-runner/smoke_report/"
+    dependencies: []
+    callers: []
+    callees:
+      - personal-os-server
+    integration_points:
+      - "Subprocess: python3 personal-os-server/personal_os_server.py"
+      - "Communicates via stdin/stdout JSON-RPC frames"
+    flow_entry_point: true
+    flow_terminal: false
+    success_criteria:
+      - "Server starts within 3 seconds"
+      - "initialize advertises 14 tools"
+      - "Every one of 14 tools returns a valid JSON-RPC response (non-error)"
+      - "Server shuts down cleanly on stdin EOF; exit code 0"
+      - "Total runtime under 60s"
+    test_scenarios:
+      - id: TS-15-init
+        description: "Initialize handshake succeeds and lists 14 tools"
+        fixture_refs: [smoke_args]
+      - id: TS-15-all-tools
+        description: "Each of 14 tools returns a valid response"
+        fixture_refs: [smoke_args]
+      - id: TS-15-clean-shutdown
+        description: "Stdin EOF triggers clean shutdown with exit code 0"
+        fixture_refs: [smoke_args]
+
+flows:
+
+  - id: FLOW-01
+    name: "Session start: workspace open → initialize → personas enum → morning brief written"
+    path:
+      - personal-os-server
+      - tool-registry
+      - kit-db
+      - session-state
+      - tool-status
+      - morning-brief
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: morning-brief
+      output: brief_path
+    expected_outcome: "morning-brief.md written to workspace root with all required sections; personas-registry.json populated; events.jsonl has session_start entry"
+    priority: critical
+
+  - id: FLOW-02
+    name: "Task lifecycle: kit_task_create → DB insert → events log → checkpoint"
+    path:
+      - personal-os-server
+      - tool-tasks
+      - kit-db
+      - events-log
+      - session-state
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: kit-db
+      output: task_id
+    expected_outcome: "Task is persisted to kit.db with a positive integer id; events.jsonl has a task_create event; last-session.json reflects the new task as current_focus"
+    priority: critical
+
+  - id: FLOW-03
+    name: "Delegation outbox: kit_queue_prompt → JSON envelope written → delegations table updated"
+    path:
+      - personal-os-server
+      - tool-outbox
+      - kit-db
+      - events-log
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: kit-db
+      output: row_set
+    expected_outcome: "JSON envelope file exists at outbox/<target-ws>/<ISO-timestamp>-<seq>.json; delegations row is created; events.jsonl has queue_prompt entry"
+    priority: critical
+
+  - id: FLOW-04
+    name: "Escalation inbox: kit_inbox_list surfaces escalation → kit_inbox_resolve archives + writes reply envelope to outbox"
+    path:
+      - personal-os-server
+      - tool-inbox
+      - tool-outbox
+      - kit-db
+      - events-log
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: events-log
+      output: event_id
+    expected_outcome: "Source inbox JSON moved to inbox/<src>/resolved/ with resolution note; reply JSON written to outbox/<src>/; events.jsonl has inbox_resolve entry"
+    priority: critical
+
+  - id: FLOW-05
+    name: "Scaffold project: kit_scaffold_project → templates copied + interpolated → bundle dropped → events log"
+    path:
+      - personal-os-server
+      - tool-bootstrap
+      - workspace-templates
+      - events-log
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: workspace-templates
+      output: rendered_files
+    expected_outcome: "All bundle files exist at target_dir; placeholders interpolated; events.jsonl has scaffold_project entry"
+    priority: standard
+
+  - id: FLOW-06
+    name: "Preference capture: kit_note_preference → wiki write → changelog → events log"
+    path:
+      - personal-os-server
+      - tool-prefs
+      - events-log
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: events-log
+      output: event_id
+    expected_outcome: "Wiki dir created if absent; kit-profile.md updated; kit-changelog.md appended; ~/.wiki-registry.yaml registered if absent; events.jsonl has confirm_preference entry"
+    priority: standard
+
+  - id: FLOW-07
+    name: "Crash recovery: server boots → reads last-session.json → resume summary in morning brief"
+    path:
+      - personal-os-server
+      - tool-registry
+      - session-state
+      - tool-status
+      - morning-brief
+    entry_input:
+      component: personal-os-server
+      input: jsonrpc_request
+      fixture_ref: "jsonrpc_request[0]"
+    terminal_output:
+      component: morning-brief
+      output: brief_path
+    expected_outcome: "morning-brief.md contains a 'Resuming from <ts>' section with last_action + scratchpad link; events.jsonl has resume_session entry"
+    priority: critical
+
+flow_budget:
+  max_flows: 20
+  max_components_per_flow: 10

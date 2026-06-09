@@ -1,0 +1,13 @@
+{
+  "files.associations": {
+    "*.agent.md": "markdown",
+    "morning-brief.md": "markdown"
+  },
+  "files.watcherExclude": {
+    "**/.vs-code-personal-os/**": true
+  },
+  "search.exclude": {
+    "**/.vs-code-personal-os/**": true
+  },
+  "github.copilot.chat.agent.defaultMode": "agent"
+}

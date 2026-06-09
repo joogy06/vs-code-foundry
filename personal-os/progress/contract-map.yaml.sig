@@ -1,0 +1,1 @@
+{"payload":{"map_hash":"f0231d8f0919d00ac8d0bc79b2cced6736e08c3a0b305bd7888a8105b0ac14d9","map_revision":1,"forge_session_id":"1f114f24-5740-43ac-8531-4dda4bf02c35","signed_at":"2026-05-11T23:29:01Z"},"signature":"8b6a97d100d55792273f6daca6ceb3f6729a65db1ec4d5797b0877550cec0ccc"}
